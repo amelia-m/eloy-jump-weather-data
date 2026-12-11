@@ -195,7 +195,7 @@ function openMeteoDailyUrl(lat, lon, timeZone) {
 
 // scripts/forecastKeep.ts
 var UA = {
-  "User-Agent": "dz-weather-collector forecast keeper",
+  "User-Agent": "eloy-jump-weather-data (github.com/amelia-m/eloy-jump-weather-data) forecast keeper",
   Accept: "application/geo+json"
 };
 async function json(url) {

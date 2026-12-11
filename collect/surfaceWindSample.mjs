@@ -548,7 +548,7 @@ function compareWindResponses(pairs) {
 }
 
 // scripts/surfaceWindSample.ts
-var UA = "dz-weather-collector surface-wind-compare", { dz } = SITE, station = SITE.metarStation, feeds = observationUrls(station), HOUR = 36e5, OM_DOMAINS = ["ncep_hrrr_conus", "ncep_hrrr_conus_15min", OPEN_METEO_RRFS_MODEL], say = (lines) => {
+var UA = "eloy-jump-weather-data (github.com/amelia-m/eloy-jump-weather-data) surface-wind-compare", { dz } = SITE, station = SITE.metarStation, feeds = observationUrls(station), HOUR = 36e5, OM_DOMAINS = ["ncep_hrrr_conus", "ncep_hrrr_conus_15min", OPEN_METEO_RRFS_MODEL], say = (lines) => {
   process.stdout.write(lines.join(`
 `) + `
 `);
