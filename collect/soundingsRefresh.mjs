@@ -271,22 +271,22 @@ function needsPeriodOfRecord(latest, backfillFrom2, nowMs2) {
   return Date.parse(from) < Date.UTC(new Date(nowMs2).getUTCFullYear(), 0, 1);
 }
 function forecastRequests(records, nowMs2) {
-  let have = new Set(records.filter((r) => r.src === "sounding-fc").map((r) => r.valid)), byMonth = /* @__PURE__ */ new Map();
+  let have = new Set(records.filter((r) => r.src === "sounding-fc").map((r) => r.valid)), byWeek = /* @__PURE__ */ new Map();
   for (let r of records) {
     if (r.src !== "sounding") continue;
     let s = r;
     if (have.has(s.hour) || Date.parse(s.hour) > nowMs2 - 2 * 864e5) continue;
-    let m = s.hour.slice(0, 7);
-    byMonth.has(m) || byMonth.set(m, /* @__PURE__ */ new Set()), byMonth.get(m).add(s.hour);
+    let w = Math.floor(Date.parse(`${s.hour.slice(0, 10)}T00:00:00Z`) / (7 * 864e5));
+    byWeek.has(w) || byWeek.set(w, /* @__PURE__ */ new Set()), byWeek.get(w).add(s.hour);
   }
-  return [...byMonth.keys()].sort().map((m) => {
-    let hours = byMonth.get(m), days = [...hours].map((h) => h.slice(0, 10)).sort();
+  return [...byWeek.keys()].sort((a, b) => a - b).map((w) => {
+    let hours = byWeek.get(w), days = [...hours].map((h) => h.slice(0, 10)).sort();
     return { start: days[0], end: days[days.length - 1], hours };
   });
 }
 
 // scripts/soundingsRefreshMain.ts
-var BACKFILL_FROM = "2025-12-01", KEEP_ABOVE_TOP_FT = 3e3, PAUSE_MS = 5e3, args = process.argv.slice(2), many = (name) => {
+var BACKFILL_FROM = "2025-12-01", REQUEST_TIMEOUT_MS = 24e4, RUN_BUDGET_MS = 20 * 6e4, KEEP_ABOVE_TOP_FT = 3e3, PAUSE_MS = 5e3, args = process.argv.slice(2), many = (name) => {
   let i = args.indexOf(name);
   if (i < 0) return [];
   let out = [];
@@ -333,27 +333,32 @@ if (SOUNDING_COMPARE !== null) {
   let levels = levelsBetween(c.surfaceFt, c.topFt, OPEN_METEO_ALL_PRESSURE_LEVELS), requests = forecastRequests(records, nowMs);
   if (process.env.SOUNDINGS_FORECAST !== "1" || process.env.GITHUB_ACTIONS !== "true")
     console.log(
-      `the forecast half is skipped (it runs only where SOUNDINGS_FORECAST=1 on a GitHub runner): ${requests.length} month${requests.length === 1 ? "" : "s"} of soundings wait for a forecast`
+      `the forecast half is skipped (it runs only where SOUNDINGS_FORECAST=1 on a GitHub runner): ${requests.length} week${requests.length === 1 ? "" : "s"} of soundings wait for a forecast`
     );
   else {
-    let got = 0;
+    let got = 0, asked = 0, timedOut = 0, started = Date.now();
     for (let [i, q] of requests.entries()) {
+      if (timedOut >= 2 || Date.now() - started > RUN_BUDGET_MS) {
+        console.warn(`Open-Meteo: ${requests.length - i} weeks left for the next run`);
+        break;
+      }
       i > 0 && await new Promise((r) => setTimeout(r, PAUSE_MS));
       let url = openMeteoSoundingUrl(c.lat, c.lon, q.start, q.end, levels);
+      asked += 1;
       try {
-        let res = await fetch(url, { headers: { "User-Agent": ua }, signal: AbortSignal.timeout(12e4) });
+        let res = await fetch(url, { headers: { "User-Agent": ua }, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
         if (res.status === 429) {
           console.warn(`Open-Meteo refused ${q.start} to ${q.end} (429: ${(await res.text()).slice(0, 200)}); no more asked this run`);
           break;
         }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         let fc = forecastRecordsFromOpenMeteo(await res.json(), c.igraId, levels, q.hours);
-        got += fc.length, records = mergeSoundingRecords(records, fc);
+        got += fc.length, timedOut = 0, records = mergeSoundingRecords(records, fc);
       } catch (e) {
-        console.warn(`Open-Meteo, ${q.start} to ${q.end}: ${why(e)}; asked again next run`);
+        e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError") && (timedOut += 1), console.warn(`Open-Meteo, ${q.start} to ${q.end}: ${why(e)}; asked again next run`);
       }
     }
-    console.log(`Open-Meteo: ${got} forecast hours from ${requests.length} requests`);
+    console.log(`Open-Meteo: ${got} forecast hours from ${asked} of ${requests.length} requests`);
   }
   mkdirSync(data, { recursive: !0 });
   let byMonth = /* @__PURE__ */ new Map();
