@@ -198,6 +198,29 @@ function soundingWatch(p) {
   };
 }
 
+// src/domain/fetchError.ts
+var str = (v) => typeof v == "string" ? v : typeof v == "number" ? String(v) : "";
+function oneError(e) {
+  if (typeof e != "object" || e === null) return String(e);
+  let x = e, message = str(x.message), parts = message ? [message] : [], code = str(x.code);
+  code && !message.includes(code) && parts.push(code);
+  let address = str(x.address);
+  address && !message.includes(address) && parts.push(str(x.port) ? `${address}:${str(x.port)}` : address);
+  let host = str(x.hostname);
+  host && !message.includes(host) && parts.push(host);
+  let inner = Array.isArray(x.errors) ? x.errors.map(oneError).filter((s) => s !== "") : [];
+  return parts.length === 0 && inner.length === 0 ? str(x.name) : (inner.length && parts.push(`${parts.length ? "" : `${str(x.name) || "errors"} `}[${inner.join("; ")}]`.trim()), parts.join(" "));
+}
+function fetchErrorText(e) {
+  let levels = [], seen = /* @__PURE__ */ new Set(), at = e;
+  for (; at != null && !seen.has(at) && levels.length < 6; ) {
+    seen.add(at);
+    let text = oneError(at);
+    text !== "" && levels.push(text), at = typeof at == "object" ? at.cause : void 0;
+  }
+  return levels.length ? levels.join(": ") : String(e);
+}
+
 // scripts/collectorClient.ts
 function clientName(job) {
   return `eloy-jump-weather-data (github.com/amelia-m/eloy-jump-weather-data) ${job}`;
@@ -205,6 +228,64 @@ function clientName(job) {
 
 // scripts/soundingsRefresh.ts
 import { createInflateRaw, inflateRawSync } from "node:zlib";
+
+// src/domain/liveIssue.ts
+var CHECKS = {
+  "skyParity.live.ts": {
+    label: "sky-parity",
+    name: "Sky decode parity",
+    description: "METAR sky, flight category, or TAF decode disagreed with aviationweather.gov's, or its fetch failed",
+    what: "The app's METAR sky parse, its derived flight category, or its TAF group decode (src/domain/normalize.ts, src/domain/taf.ts) disagrees with aviationweather.gov's decoder on today's report, or the fetch of it failed (scripts/skyParity.live.ts)."
+  },
+  "pilotLinks.live.ts": {
+    label: "pilot-links",
+    name: "Pilots tab links",
+    description: "A Pilots tab deep link, or the Canopy tab\u2019s USPA link, no longer opens what it should",
+    what: "A Pilots tab deep link no longer opens what it should (src/config/sources.ts; the Chart Supplement edition is inferred in src/domain/chartSupplement.ts), or the Canopy tab\u2019s link to USPA\u2019s Canopy Risk Quotient page does not (src/config/canopies.ts). The failed test\u2019s name says which (scripts/pilotLinks.live.ts)."
+  },
+  "simText.live.ts": {
+    label: "sim-text",
+    name: "SIM text",
+    description: "A cited SIM part changed since read, a quote is not in its part, or uspa.org names a new edition",
+    what: "A SIM part the app cites or quotes has changed since it was read, a quote on #citations is not in the part it is tied to, uspa.org names a new SIM edition, or a page could not be fetched (scripts/simText.live.ts). Read the part again and update src/config/readingLog.ts."
+  }
+}, OTHER = {
+  label: "live-checks",
+  name: "Live checks",
+  description: "A live check failed outside the named checks, or the run failed before they started",
+  what: "A live check not listed by name failed (vitest.live.config.ts)."
+}, CHECK_LABELS = [...Object.values(CHECKS), OTHER].map(
+  (c) => ({ label: c.label, description: c.description })
+), isTimeoutError = (err) => err instanceof Error && (err.name === "TimeoutError" || /aborted due to timeout/i.test(err.message)), isConnectionReset = (err) => {
+  if (!(err instanceof Error)) return !1;
+  let cause = err.cause;
+  return (cause instanceof Error ? cause.code : void 0) === "ECONNRESET" || /ECONNRESET/.test(err.message);
+}, isRetriedFetchError = (err) => isTimeoutError(err) || isConnectionReset(err);
+
+// scripts/liveFetch.ts
+var RETRIED_STATUSES = [502, 503, 504];
+
+// scripts/refreshFetch.ts
+async function fetchForRefresh(url, init, timeoutMs, doFetch = (u, i) => fetch(u, i), log = (line) => console.log(line)) {
+  for (let attempt = 1; ; attempt++)
+    try {
+      let res = await doFetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) }), body = Buffer.from(await res.arrayBuffer());
+      if (attempt < 2 && RETRIED_STATUSES.includes(res.status)) {
+        log(`[retry] ${url} answered ${res.status}; trying once more`);
+        continue;
+      }
+      return { ok: res.ok, status: res.status, body };
+    } catch (err) {
+      if (attempt >= 2 || !isRetriedFetchError(err)) throw err;
+      log(`[retry] ${url} ${isConnectionReset(err) ? "connection reset" : `timed out after ${timeoutMs} ms`}; trying once more`);
+    }
+}
+function statusError(answer) {
+  let words = answer.body.toString("utf8").replace(/\s+/g, " ").trim().slice(0, 300);
+  return new Error(`HTTP ${answer.status}${words ? `: ${words}` : ""}`);
+}
+
+// scripts/soundingsRefresh.ts
 var IGRA = "https://www.ncei.noaa.gov/data/integrated-global-radiosonde-archive/access", igraYearToDateUrl = (id, year) => `${IGRA}/data-y2d/${id}-data-beg${year}.txt.zip`, igraPeriodOfRecordUrl = (id) => `${IGRA}/data-por/${id}-data.txt.zip`;
 function unzipSingle(buf) {
   let end = -1;
@@ -284,6 +365,12 @@ function forecastRequests(records, nowMs2) {
     return { start: days[0], end: days[days.length - 1], hours };
   });
 }
+async function fetchIgraFile(url, userAgent, missingIsNone, doFetch, log) {
+  let answer = await fetchForRefresh(url, { headers: { "User-Agent": userAgent } }, 3e5, doFetch, log);
+  if (answer.status === 404 && missingIsNone) return null;
+  if (!answer.ok) throw new Error(`${url}: ${statusError(answer).message}`);
+  return answer.body;
+}
 
 // scripts/soundingsRefreshMain.ts
 var BACKFILL_FROM = "2025-12-01", REQUEST_TIMEOUT_MS = 24e4, RUN_BUDGET_MS = 20 * 6e4, KEEP_ABOVE_TOP_FT = 3e3, PAUSE_MS = 5e3, args = process.argv.slice(2), many = (name) => {
@@ -295,7 +382,7 @@ var BACKFILL_FROM = "2025-12-01", REQUEST_TIMEOUT_MS = 24e4, RUN_BUDGET_MS = 20 
 }, one = (name) => many(name)[0], output = (line) => {
   console.log(line), process.env.GITHUB_OUTPUT && appendFileSync(process.env.GITHUB_OUTPUT, `${line}
 `);
-}, why = (e) => e instanceof Error ? e.cause instanceof Error ? `${e.message}: ${e.cause.message}` : e.message : String(e), data = one("--data");
+}, why = fetchErrorText, data = one("--data");
 data || (console.error("usage: soundingsRefreshMain.ts --data <dir> [--backfill-from YYYY-MM-DD] [--now ISO] [--igra-file <file> ...] [--issues <json>] [--issue-out <dir>]"), process.exit(2));
 var backfillFrom = one("--backfill-from") ?? BACKFILL_FROM, nowMs = one("--now") ? Date.parse(one("--now")) : Date.now(), igraFiles = many("--igra-file"), ua = clientName("soundings");
 SOUNDING_COMPARE === null && SOUNDING_WATCH === null && (console.log("this config names no balloon station to compare with or to watch (stations.sounding.compare, .igra): nothing to do"), output("watch_open=false"), process.exit(0));
@@ -304,13 +391,12 @@ async function soundingsOf(id, withPeriodOfRecord, fromDay) {
     return igraFiles.flatMap((f) => parseIgra(f.endsWith(".zip") ? unzipSingle(readFileSync(f)) : readFileSync(f, "latin1"))).filter((s) => s.station === id);
   let now = new Date(nowMs), year = now.getUTCFullYear(), yearToDate = [...now.getUTCMonth() === 0 ? [year - 1] : [], year].map((y) => igraYearToDateUrl(id, y)), urls = [...withPeriodOfRecord ? [igraPeriodOfRecordUrl(id)] : [], ...yearToDate], out = [];
   for (let url of urls) {
-    let res = await fetch(url, { headers: { "User-Agent": ua }, signal: AbortSignal.timeout(3e5) });
-    if (res.status === 404 && yearToDate.includes(url)) {
+    let body = await fetchIgraFile(url, ua, yearToDate.includes(url));
+    if (body === null) {
       console.log(`${url}: not published (404); no soundings from it`);
       continue;
     }
-    if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
-    for (let s of parseIgra(await igraTextFrom(Buffer.from(await res.arrayBuffer()), fromDay))) out.push(s);
+    for (let s of parseIgra(await igraTextFrom(body, fromDay))) out.push(s);
   }
   return out;
 }

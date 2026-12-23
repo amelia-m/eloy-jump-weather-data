@@ -47,21 +47,24 @@ jobs:
           [ ${#fresh[@]} -gt 0 ] || { echo "no comparison artifacts to archive"; exit 0; }
           node collect/parityArchive.mjs --fresh "${fresh[@]}" \
             --archives data/parity/parity-[0-9]*.jsonl.gz --out "data/parity/parity-$(date -u +%Y-%m).jsonl.gz"
-      - name: Commit the archive
+      - name: Build the parity summary from the archives
+        run: node collect/paritySummary.mjs --this-dz --archive-dir data/parity --out data/parity/summary.json
+      - name: Commit the archive and the summary
         shell: bash
         run: |
           shopt -s nullglob
           files=(data/parity/parity-[0-9]*.jsonl.gz)
+          [ -f data/parity/summary.json ] && files+=(data/parity/summary.json)
           [ ${#files[@]} -gt 0 ] || { echo "no archive yet; nothing to commit"; exit 0; }
           git add "${files[@]}"
           if git diff --cached --quiet; then
-            echo "archive unchanged; nothing to commit"
+            echo "archive and summary unchanged; nothing to commit"
             exit 0
           fi
           git config user.name "comparison-archive workflow"
           git config user.email "actions@users.noreply.github.com"
           git commit -m "Archive the comparison records ($(date -u +%Y-%m-%d))" \
-            -m "Written by .github/workflows/comparison-archive.yml: the records not yet archived, in data/parity/parity-<month>."
+            -m "Written by .github/workflows/comparison-archive.yml: the records not yet archived, in data/parity/parity-<month>, and the #parity summary built from them, data/parity/summary.json."
           for attempt in 1 2 3; do
             git fetch --quiet origin main
             git rebase origin/main

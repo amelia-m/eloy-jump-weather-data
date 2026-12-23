@@ -516,17 +516,17 @@ async function compareSchulze(opts = {}) {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     raw = await res.json();
   } catch (e) {
-    return [...out, `Open-Meteo could not be read: ${e.message}`, record({ kind: "schulze", at: new Date(now).toISOString(), error: `open-meteo: ${e.message}`, omRuns: await runsP })];
+    return [...out, `Open-Meteo could not be read: ${e.message}`, record({ kind: "schulze", at: new Date(now).toISOString(), error: `open-meteo: ${e.message}`, dz: `${SITE.dz.lat},${SITE.dz.lon}`, omRuns: await runsP })];
   }
   let normalised;
   try {
     normalised = normalizeOpenMeteo(coerceOpenMeteoTimes(raw), now);
   } catch (e) {
-    return [...out, `Open-Meteo's answer could not be read: ${e.message}`, record({ kind: "schulze", at: new Date(now).toISOString(), error: `open-meteo: unreadable body: ${e.message}`, omRuns: await runsP })];
+    return [...out, `Open-Meteo's answer could not be read: ${e.message}`, record({ kind: "schulze", at: new Date(now).toISOString(), error: `open-meteo: unreadable body: ${e.message}`, dz: `${SITE.dz.lat},${SITE.dz.lon}`, omRuns: await runsP })];
   }
   let { samples, validMs, schulze: hisWay } = normalised, levels = interpolateWindsAloft(samples, dz.elevationFt, WINDS_ALOFT_LEVELS_AGL), asSchulzeLevels = hisWay.groundFtMsl != null ? interpolateAsSchulze(hisWay.levels, hisWay.groundFtMsl, WINDS_ALOFT_LEVELS_AGL) : [];
   if (validMs == null || levels.length === 0)
-    return [...out, "Open-Meteo answered with no usable hour.", record({ kind: "schulze", at: new Date(now).toISOString(), error: "open-meteo: no usable hour", omRuns: await runsP })];
+    return [...out, "Open-Meteo answered with no usable hour.", record({ kind: "schulze", at: new Date(now).toISOString(), error: "open-meteo: no usable hour", dz: `${SITE.dz.lat},${SITE.dz.lon}`, omRuns: await runsP })];
   let appHour = new Date(validMs).getUTCHours(), [rrfsRaw, rrfsRun] = await rrfsP, defaultCloud = cloudAt(normalizeOpenMeteoClouds(coerceOpenMeteoTimes(raw)), validMs), rrfs = rrfsLogOf(rrfsRaw, rrfsRun, now, validMs, levels, dz.elevationFt, defaultCloud), hourInProgress = Math.floor(now / 36e5) * 36e5, gapHours = Math.round((validMs - hourInProgress) / 36e5), [m0, m1] = opts.oneRequest ? gapHours === 1 ? [null, await schulze(1)] : [await schulze(0), null] : await Promise.all([schulze(0), schulze(1)]), ms = [m0, m1].find((m) => m != null && Number(m.validtime) === appHour) ?? null;
   out.push(
     `app valid ${new Date(validMs).toISOString()} (now ${new Date(now).toISOString()}); Schulze offsets 0\u2192${m0?.validtime ?? (opts.oneRequest && gapHours === 1 ? "not asked" : "unreachable")}Z 1\u2192${m1?.validtime ?? (opts.oneRequest && gapHours !== 1 ? "not asked" : "unreachable")}Z`

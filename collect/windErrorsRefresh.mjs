@@ -164,9 +164,89 @@ function clientName(job) {
   return `eloy-jump-weather-data (github.com/amelia-m/eloy-jump-weather-data) ${job}`;
 }
 
+// src/domain/fetchError.ts
+var str = (v) => typeof v == "string" ? v : typeof v == "number" ? String(v) : "";
+function oneError(e) {
+  if (typeof e != "object" || e === null) return String(e);
+  let x = e, message = str(x.message), parts = message ? [message] : [], code = str(x.code);
+  code && !message.includes(code) && parts.push(code);
+  let address = str(x.address);
+  address && !message.includes(address) && parts.push(str(x.port) ? `${address}:${str(x.port)}` : address);
+  let host = str(x.hostname);
+  host && !message.includes(host) && parts.push(host);
+  let inner = Array.isArray(x.errors) ? x.errors.map(oneError).filter((s) => s !== "") : [];
+  return parts.length === 0 && inner.length === 0 ? str(x.name) : (inner.length && parts.push(`${parts.length ? "" : `${str(x.name) || "errors"} `}[${inner.join("; ")}]`.trim()), parts.join(" "));
+}
+function fetchErrorText(e) {
+  let levels = [], seen = /* @__PURE__ */ new Set(), at = e;
+  for (; at != null && !seen.has(at) && levels.length < 6; ) {
+    seen.add(at);
+    let text = oneError(at);
+    text !== "" && levels.push(text), at = typeof at == "object" ? at.cause : void 0;
+  }
+  return levels.length ? levels.join(": ") : String(e);
+}
+
+// src/domain/liveIssue.ts
+var CHECKS = {
+  "skyParity.live.ts": {
+    label: "sky-parity",
+    name: "Sky decode parity",
+    description: "METAR sky, flight category, or TAF decode disagreed with aviationweather.gov's, or its fetch failed",
+    what: "The app's METAR sky parse, its derived flight category, or its TAF group decode (src/domain/normalize.ts, src/domain/taf.ts) disagrees with aviationweather.gov's decoder on today's report, or the fetch of it failed (scripts/skyParity.live.ts)."
+  },
+  "pilotLinks.live.ts": {
+    label: "pilot-links",
+    name: "Pilots tab links",
+    description: "A Pilots tab deep link, or the Canopy tab\u2019s USPA link, no longer opens what it should",
+    what: "A Pilots tab deep link no longer opens what it should (src/config/sources.ts; the Chart Supplement edition is inferred in src/domain/chartSupplement.ts), or the Canopy tab\u2019s link to USPA\u2019s Canopy Risk Quotient page does not (src/config/canopies.ts). The failed test\u2019s name says which (scripts/pilotLinks.live.ts)."
+  },
+  "simText.live.ts": {
+    label: "sim-text",
+    name: "SIM text",
+    description: "A cited SIM part changed since read, a quote is not in its part, or uspa.org names a new edition",
+    what: "A SIM part the app cites or quotes has changed since it was read, a quote on #citations is not in the part it is tied to, uspa.org names a new SIM edition, or a page could not be fetched (scripts/simText.live.ts). Read the part again and update src/config/readingLog.ts."
+  }
+}, OTHER = {
+  label: "live-checks",
+  name: "Live checks",
+  description: "A live check failed outside the named checks, or the run failed before they started",
+  what: "A live check not listed by name failed (vitest.live.config.ts)."
+}, CHECK_LABELS = [...Object.values(CHECKS), OTHER].map(
+  (c) => ({ label: c.label, description: c.description })
+), isTimeoutError = (err) => err instanceof Error && (err.name === "TimeoutError" || /aborted due to timeout/i.test(err.message)), isConnectionReset = (err) => {
+  if (!(err instanceof Error)) return !1;
+  let cause = err.cause;
+  return (cause instanceof Error ? cause.code : void 0) === "ECONNRESET" || /ECONNRESET/.test(err.message);
+}, isRetriedFetchError = (err) => isTimeoutError(err) || isConnectionReset(err);
+
+// scripts/liveFetch.ts
+var RETRIED_STATUSES = [502, 503, 504];
+
+// scripts/refreshFetch.ts
+async function fetchForRefresh(url, init, timeoutMs, doFetch = (u, i) => fetch(u, i), log = (line) => console.log(line)) {
+  for (let attempt = 1; ; attempt++)
+    try {
+      let res = await doFetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) }), body = Buffer.from(await res.arrayBuffer());
+      if (attempt < 2 && RETRIED_STATUSES.includes(res.status)) {
+        log(`[retry] ${url} answered ${res.status}; trying once more`);
+        continue;
+      }
+      return { ok: res.ok, status: res.status, body };
+    } catch (err) {
+      if (attempt >= 2 || !isRetriedFetchError(err)) throw err;
+      log(`[retry] ${url} ${isConnectionReset(err) ? "connection reset" : `timed out after ${timeoutMs} ms`}; trying once more`);
+    }
+}
+function statusError(answer) {
+  let words = answer.body.toString("utf8").replace(/\s+/g, " ").trim().slice(0, 300);
+  return new Error(`HTTP ${answer.status}${words ? `: ${words}` : ""}`);
+}
+
 // scripts/windErrorsRefresh.ts
+var DAY = 864e5;
 function refreshWindow(nowMs, keptThrough = null, firstKept = null) {
-  let today = Math.floor(nowMs / 864e5) * 864e5, ymd = (ms) => new Date(ms).toISOString().slice(0, 10), last2 = ymd(today - 864e5), first2 = keptThrough != null ? ymd(Date.parse(`${keptThrough}T00:00:00Z`) + 864e5) : firstKept ?? ymd(today - 7 * 864e5);
+  let today = Math.floor(nowMs / DAY) * DAY, ymd = (ms) => new Date(ms).toISOString().slice(0, 10), last2 = ymd(today - DAY), first2 = keptThrough != null ? ymd(Date.parse(`${keptThrough}T00:00:00Z`) + DAY) : firstKept ?? ymd(today - 7 * DAY);
   return first2 > last2 ? null : { first: first2, last: last2 };
 }
 function lastReportDay(names) {
@@ -178,7 +258,7 @@ function lastReportDay(names) {
   return latest;
 }
 function iemAsosUrl(iemId2, first2, last2) {
-  let [y1, m1, d1] = first2.split("-").map(Number), end = new Date(Date.parse(`${last2}T00:00:00Z`) + 864e5);
+  let [y1, m1, d1] = first2.split("-").map(Number), end = new Date(Date.parse(`${last2}T00:00:00Z`) + DAY);
   return `https://mesonet.agron.iastate.edu/cgi-bin/request/asos.py?station=${encodeURIComponent(iemId2)}&data=metar&year1=${y1}&month1=${m1}&day1=${d1}&year2=${end.getUTCFullYear()}&month2=${end.getUTCMonth() + 1}&day2=${end.getUTCDate()}&tz=Etc/UTC&format=onlycomma&latlon=no&report_type=3&report_type=4`;
 }
 function metarLinesFromIemCsv(text) {
@@ -191,6 +271,47 @@ function metarLinesFromIemCsv(text) {
     !raw || raw === "M" || !valid || out2.push(JSON.stringify({ src: "metar", obsAt: `${valid.replace(" ", "T")}Z`, raw }));
   }
   return out2;
+}
+async function fetchIemReports(url, userAgent, doFetch, log) {
+  let answer = await fetchForRefresh(url, { headers: { "User-Agent": userAgent } }, 12e4, doFetch, log);
+  if (!answer.ok) throw statusError(answer);
+  return metarLinesFromIemCsv(answer.body.toString("utf8"));
+}
+function nwsObservationsUrl(station, first2, last2) {
+  let end = new Date(Date.parse(`${last2}T00:00:00Z`) + DAY).toISOString().slice(0, 10);
+  return `https://api.weather.gov/stations/${encodeURIComponent(station)}/observations?start=${first2}T00:00:00Z&end=${end}T00:00:00Z&limit=500`;
+}
+function metarLinesFromNwsPage(page) {
+  let lines2 = [], noText = 0, oldestMs = null;
+  for (let f of page.features ?? []) {
+    let ts = f.properties?.timestamp, ms = ts ? Date.parse(ts) : NaN;
+    if (!Number.isFinite(ms)) continue;
+    oldestMs = oldestMs === null ? ms : Math.min(oldestMs, ms);
+    let raw = f.properties?.rawMessage?.trim();
+    if (!raw) {
+      noText += 1;
+      continue;
+    }
+    lines2.push({ obsAt: `${new Date(ms).toISOString().slice(0, 16)}Z`, raw });
+  }
+  return { lines: lines2, noText, oldestMs };
+}
+function firstCoveredDay(first2, oldestMs) {
+  if (oldestMs === null) return first2;
+  let dayStart = Date.parse(`${new Date(oldestMs).toISOString().slice(0, 10)}T00:00:00Z`), covered = oldestMs - dayStart <= 30 * 6e4 ? dayStart : dayStart + DAY, firstMs = Date.parse(`${first2}T00:00:00Z`);
+  return new Date(Math.max(firstMs, covered)).toISOString().slice(0, 10);
+}
+async function fetchNwsReports(station, first2, last2, userAgent, doFetch, log) {
+  let all = [], noText = 0, oldestMs = null, url = nwsObservationsUrl(station, first2, last2);
+  for (let page = 0; url && page < 10; page++) {
+    let answer = await fetchForRefresh(url, { headers: { "User-Agent": userAgent, Accept: "application/geo+json" } }, 12e4, doFetch, log);
+    if (!answer.ok) throw statusError(answer);
+    let body = JSON.parse(answer.body.toString("utf8")), got = metarLinesFromNwsPage(body);
+    if ((body.features ?? []).length === 0) break;
+    all.push(...got.lines), noText += got.noText, got.oldestMs !== null && (oldestMs = oldestMs === null ? got.oldestMs : Math.min(oldestMs, got.oldestMs)), url = body.pagination?.next;
+  }
+  let from = firstCoveredDay(first2, oldestMs), fromMs = Date.parse(`${from}T00:00:00Z`), lines2 = all.filter((l) => Date.parse(l.obsAt) >= fromMs).sort((a, b) => a.obsAt.localeCompare(b.obsAt)).map((l) => JSON.stringify({ src: "metar", obsAt: l.obsAt, raw: l.raw }));
+  return { first: from, lines: lines2, noText };
 }
 
 // scripts/windErrorsRefreshMain.ts
@@ -212,18 +333,20 @@ var firstKeptDay = () => {
   firstKeptDay()
 );
 span === null && (console.log(`the reports in ${data} already reach yesterday; nothing to fetch or write`), process.exit(0));
-var { first, last } = span, lines = [];
+var { last } = span, { first } = span, lines = [], source = "IEM";
 try {
-  let res = await fetch(iemAsosUrl(iemId, first, last), {
-    headers: { "User-Agent": clientName("wind-errors-refresh") },
-    signal: AbortSignal.timeout(12e4)
-  });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  lines = metarLinesFromIemCsv(await res.text());
+  lines = await fetchIemReports(iemAsosUrl(iemId, first, last), clientName("wind-errors-refresh"));
 } catch (e) {
-  fail(`IEM's reports for ${SITE.metarStation.id}, ${first} to ${last}, could not be read (${e instanceof Error ? e.cause instanceof Error ? `${e.message}: ${e.cause.message}` : e.message : String(e)})`);
+  console.log(`IEM's reports for ${SITE.metarStation.id}, ${first} to ${last}, could not be read (${fetchErrorText(e)}); asking api.weather.gov`);
+  try {
+    let nws = await fetchNwsReports(SITE.metarStation.id, first, last, clientName("wind-errors-refresh"));
+    nws.first !== first && console.log(`api.weather.gov holds reports from ${nws.first} only: ${first} to the day before are not fetched and stay a gap in ${data}`), nws.noText > 0 && console.log(`api.weather.gov sent ${nws.noText} observations with no METAR text; left out`), first = nws.first, lines = nws.lines, source = "api.weather.gov";
+  } catch (e2) {
+    fail(`neither IEM nor api.weather.gov could give ${SITE.metarStation.id}'s reports, ${first} to ${last} (IEM: ${fetchErrorText(e)}; api.weather.gov: ${fetchErrorText(e2)})`);
+  }
 }
-lines.length === 0 && fail(`IEM sent no report for ${SITE.metarStation.id}, ${first} to ${last}`);
+first > last && fail(`api.weather.gov holds no whole day of ${SITE.metarStation.id}'s reports between ${span.first} and ${last}`);
+lines.length === 0 && fail(`${source} sent no report for ${SITE.metarStation.id}, ${first} to ${last}`);
 var work = mkdtempSync(join(tmpdir(), "wind-errors-refresh-")), metarName = `metar-${first}-to-${last}.jsonl.gz`;
 writeFileSync(join(work, metarName), gzipSync(lines.join(`
 `) + `
@@ -252,4 +375,4 @@ mkdirSync(data, { recursive: !0 });
 copyFileSync(join(work, metarName), join(data, metarName));
 mkdirSync(dirname(published), { recursive: !0 });
 copyFileSync(out, published);
-console.log(`added ${lines.length} reports as ${join(data, metarName)}; wrote ${published}`);
+console.log(`added ${lines.length} reports from ${source} as ${join(data, metarName)}; wrote ${published}`);

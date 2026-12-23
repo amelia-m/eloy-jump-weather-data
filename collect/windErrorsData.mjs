@@ -623,13 +623,13 @@ var SOUNDING_COLUMNS = [
   { quantity: "speed", title: "Wind speed", unit: "kt", bin: 1, lo: -20, hi: 20 },
   { quantity: "dir", title: "Direction", unit: "\xB0", bin: 10, lo: -100, hi: 100 }
 ], ftText = (ft) => Math.round(ft).toLocaleString("en-US");
-function soundingBands(surfaceFt, topFt, dzFieldFt) {
-  let edges = [surfaceFt];
+function soundingBands(station2, dzFieldFt) {
+  let { surfaceFt, topFt } = station2, edges = [surfaceFt];
   for (let e = Math.ceil((surfaceFt + 1) / 2e3) * 2e3; e < topFt; e += 2e3) edges.push(e);
   edges.push(topFt), edges.length > 2 && edges[1] - edges[0] < 1e3 && edges.splice(1, 1), edges.length > 2 && edges[edges.length - 1] - edges[edges.length - 2] < 1e3 && edges.splice(edges.length - 2, 1);
   let bands = [];
   for (let i = 0; i + 1 < edges.length; i++) {
-    let [lo, hi] = [edges[i], edges[i + 1]], lead = i === 0 ? `Its surface, ${ftText(lo)}` : ftText(lo);
+    let [lo, hi] = [edges[i], edges[i + 1]], lead = i === 0 ? `${station2.name}\u2019s surface, ${ftText(lo)}` : ftText(lo);
     bands.push({
       lo,
       hi,
@@ -639,7 +639,7 @@ function soundingBands(surfaceFt, topFt, dzFieldFt) {
   return bands;
 }
 function soundingSection(records, about, dzFieldFt) {
-  let pairs = pairAll(records, about.igraId, about.topFt), rows = soundingBands(about.surfaceFt, about.topFt, dzFieldFt).map((b, i) => {
+  let pairs = pairAll(records, about.igraId, about.topFt), rows = soundingBands(about, dzFieldFt).map((b, i) => {
     let inBand = pairs.filter((p) => (i === 0 ? p.ft >= b.lo : p.ft > b.lo) && p.ft <= b.hi);
     return {
       label: b.label,

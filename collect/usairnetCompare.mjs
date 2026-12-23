@@ -773,7 +773,7 @@ function clientName(job) {
 }
 
 // scripts/usairnetCompare.ts
-var station = SITE.metarStation.id, UA = clientName("usairnet-compare"), ZONE = SITE.timeZone, USAIRNET_URL = usairnetSource(SITE.metarStation)?.url, record = (obj) => `@@parity ${JSON.stringify(obj)}`;
+var station = SITE.metarStation.id, UA = clientName("usairnet-compare"), ZONE = SITE.timeZone, USAIRNET_URL = usairnetSource(SITE.metarStation)?.url, DZ_POINT = `${SITE.dz.lat},${SITE.dz.lon}`, record = (obj) => `@@parity ${JSON.stringify({ ...obj, dz: DZ_POINT })}`;
 function humidityPct(tempC, dewpointC) {
   let e = (t) => Math.exp(17.625 * t / (243.04 + t));
   return Math.round(100 * e(dewpointC) / e(tempC));
@@ -820,7 +820,7 @@ async function compareUsairnet() {
       ...out,
       "usairnet page did not parse (markup changed?); nothing compared.",
       `page text: ${pageText2 || "(empty)"}`,
-      record({ kind: "usairnet", at: startedAt, v: 4, error: "usairnet: page did not parse", pageText: pageText2 })
+      record({ kind: "usairnet", at: startedAt, v: 5, error: "usairnet: page did not parse", pageText: pageText2 })
     ];
   }
   let nwsNewestAt = null;
@@ -883,9 +883,10 @@ async function compareUsairnet() {
       // visibility parsed, 360° and 0° compared as one direction, and the
       // app's sunset by NOAA's method. 4: usairnet's redesigned page read
       // (2026-10-26; no run parsed it from 2026-10-09 13:24Z), with its
-      // raw METAR kept. The summary leaves the rows each version changed
-      // out of older records (FIELD_SINCE_VERSION).
-      v: 4,
+      // raw METAR kept. 5: the record names its drop zone (`dz`,
+      // 2026-12-23). The summary leaves the rows each version changed out
+      // of older records (FIELD_SINCE_VERSION).
+      v: 5,
       theirRaw: theirs.rawMetar,
       theirRuleNote: theirs.flightRuleNote,
       ourObsAt: new Date(ours.observedAt).toISOString(),
